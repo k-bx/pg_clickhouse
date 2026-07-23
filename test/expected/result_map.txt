@@ -400,6 +400,17 @@ vector_types.sql
  23.3-25.3  | installed | vector_types_1.out
  any        | absent    | vector_types_2.out
 
+union_pushdown.sql
+------------------
+
+ Postgres | File
+----------|-------------------
+ 13-19    | union_pushdown.out
+
+ ClickHouse | File
+------------|-------------------
+ 23+        | union_pushdown.out
+
 where_sub.sql
 -------------
 
