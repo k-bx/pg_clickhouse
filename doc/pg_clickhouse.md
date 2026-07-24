@@ -1959,6 +1959,7 @@ equivalents as follows:
 *   `~` (bitwise not): [bitNot]
 *   `<<` (shift left): [bitShiftLeft]
 *   `>>` (shift right): [bitShiftRight]
+*   `?` (JSONB top-level key or array string existence): [JSONHas](https://clickhouse.com/docs/sql-reference/functions/json-functions#jsonhas) for objects and [JSONExtractArrayRaw](https://clickhouse.com/docs/sql-reference/functions/json-functions#jsonextractarrayraw) for arrays. This also supports compatibility views that parse a JSON document stored in a ClickHouse `String`.
 
 ### IN and NULL Semantics
 
