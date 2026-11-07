@@ -1122,7 +1122,8 @@ serialized_json_path_is_shippable(Const* path) {
 
 /*
  * Recognize either a native ClickHouse JSON column imported as jsonb or the
- * compatibility-view shape used for a String containing a JSON document:
+ * expression shape emitted by a PostgreSQL view that exposes a foreign text
+ * column backed by a ClickHouse String containing serialized JSON as jsonb:
  *
  *     jsonb_in(foreign_text_column::cstring)
  *
@@ -1140,6 +1141,11 @@ classifyJsonbDocument(Expr* expr, Expr** document) {
         return JSONB_DOCUMENT_NATIVE;
     }
 
+    /*
+     * Recognize the explicit jsonb_in() call used by such a PostgreSQL view.
+     * Keep this special case scoped to jsonb_exists; general jsonb_in()
+     * pushdown can be added independently if other expressions need it.
+     */
     if (IsA(expr, FuncExpr)) {
         FuncExpr* func = (FuncExpr*)expr;
 
@@ -5933,29 +5939,12 @@ deparseTSVectorMatch(Expr* document, Const* query_const, deparse_expr_cxt* conte
     }
 
     deparse_tsquery_item(GETQUERY(query), GETOPERAND(query), document, context);
-static void
-deparseJsonbDocument(
-    Expr* document,
-    JsonbDocumentKind document_kind,
-    deparse_expr_cxt* context
-) {
-    if (document_kind == JSONB_DOCUMENT_NATIVE) {
-        appendStringInfoString(context->buf, "toJSONString(");
-    }
-    deparseExpr(document, context);
-    if (document_kind == JSONB_DOCUMENT_NATIVE) {
-        appendStringInfoChar(context->buf, ')');
-    }
 }
 
 static void
-deparseJsonbNonnullDocument(
-    Expr* document,
-    JsonbDocumentKind document_kind,
-    deparse_expr_cxt* context
-) {
+deparseJsonbNonnullDocument(Expr* document, deparse_expr_cxt* context) {
     appendStringInfoString(context->buf, "ifNull(");
-    deparseJsonbDocument(document, document_kind, context);
+    deparseExpr(document, context);
     appendStringInfoString(context->buf, ", 'null')");
 }
 
@@ -5969,43 +5958,69 @@ deparseJsonbExists(
     StringInfo buf = context->buf;
 
     appendStringInfoString(buf, "(if(isNull(");
-    deparseJsonbDocument(document, document_kind, context);
+    deparseExpr(document, context);
     appendStringInfoString(buf, ") OR isNull(");
     deparseExpr(key, context);
     appendStringInfoString(buf, "), NULL, ");
 
-    if (document_kind == JSONB_DOCUMENT_STRING) {
-        appendStringInfoString(buf, "if(NOT isValidJSON(");
-        deparseJsonbNonnullDocument(document, document_kind, context);
-        appendStringInfoString(
-            buf,
-            "), throwIf(1, 'invalid input syntax for type json'), "
-        );
+    if (document_kind == JSONB_DOCUMENT_NATIVE) {
+        appendStringInfoString(buf, "JSONHas(");
+        deparseExpr(document, context);
+        appendStringInfoString(buf, ", ");
+        deparseExpr(key, context);
+        appendStringInfoString(buf, ")))");
+        return;
     }
 
+    appendStringInfoString(buf, "if(NOT isValidJSON(");
+    deparseJsonbNonnullDocument(document, context);
+
+    /*
+     * throwIf() requires a constant message. Converting this prefixed value to
+     * UInt8 is guaranteed to fail while retaining the invalid document in the
+     * ClickHouse diagnostic.
+     */
+    appendStringInfoString(
+        buf,
+        "), toUInt8(concat('invalid input syntax for type json: ', "
+    );
+    deparseJsonbNonnullDocument(document, context);
+    appendStringInfoString(buf, ")), ");
+
     appendStringInfoString(buf, "multiIf(JSONType(");
-    deparseJsonbNonnullDocument(document, document_kind, context);
+    deparseJsonbNonnullDocument(document, context);
     appendStringInfoString(buf, ") = 'Object', JSONHas(");
-    deparseJsonbNonnullDocument(document, document_kind, context);
+    deparseJsonbNonnullDocument(document, context);
     appendStringInfoString(buf, ", ");
     deparseExpr(key, context);
     appendStringInfoString(buf, "), JSONType(");
-    deparseJsonbNonnullDocument(document, document_kind, context);
+    deparseJsonbNonnullDocument(document, context);
+
+    /*
+     * Keep table expressions outside the lambda body so its local parameter
+     * names cannot capture same-named columns. Supply the key through a
+     * parallel, same-length array instead.
+     */
     appendStringInfoString(
         buf,
-        ") = 'Array', arrayExists(jsonb_exists_element -> "
-        "JSONType(jsonb_exists_element) = 'String' AND "
-        "JSONExtractString(jsonb_exists_element) = "
+        ") = 'Array', arrayExists((element, candidate) -> "
+        "JSONType(element) = 'String' AND "
+        "JSONExtractString(element) = candidate, "
+        "JSONExtractArrayRaw("
     );
+    deparseJsonbNonnullDocument(document, context);
+    appendStringInfoString(buf, "), arrayWithConstant(length(JSONExtractArrayRaw(");
+    deparseJsonbNonnullDocument(document, context);
+    appendStringInfoString(buf, ")), ");
     deparseExpr(key, context);
-    appendStringInfoString(buf, ", JSONExtractArrayRaw(");
-    deparseJsonbNonnullDocument(document, document_kind, context);
-    appendStringInfoString(buf, ")), 0)");
-
-    if (document_kind == JSONB_DOCUMENT_STRING) {
-        appendStringInfoChar(buf, ')');
-    }
-    appendStringInfoString(buf, "))");
+    appendStringInfoString(buf, ")), JSONType(");
+    deparseJsonbNonnullDocument(document, context);
+    appendStringInfoString(buf, ") = 'String', JSONExtractString(");
+    deparseJsonbNonnullDocument(document, context);
+    appendStringInfoString(buf, ") = ");
+    deparseExpr(key, context);
+    appendStringInfoString(buf, ", 0)");
+    appendStringInfoString(buf, ")))");
 }
 
 /*
