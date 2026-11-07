@@ -6440,6 +6440,19 @@ deparseOperatorName(StringInfo buf, Form_pg_operator opform) {
 }
 
 /*
+ * Unlike comparison operators, ClickHouse's isDistinctFrom does not coerce a
+ * String to a date/time type, so a timestamp constant must carry its type.
+ */
+static void
+deparseDistinctOperand(Expr* node, deparse_expr_cxt* context) {
+    if (IsA(node, Const) && ((Const*)node)->consttype == TIMESTAMPOID) {
+        deparseConst((Const*)node, context, true);
+    } else {
+        deparseExpr(node, context);
+    }
+}
+
+/*
  * Deparse IS DISTINCT FROM.
  */
 static void
@@ -6449,9 +6462,9 @@ deparseDistinctExpr(DistinctExpr* node, deparse_expr_cxt* context) {
     Assert(list_length(node->args) == 2);
 
     appendStringInfoChar(buf, '(');
-    deparseExpr(linitial(node->args), context);
+    deparseDistinctOperand(linitial(node->args), context);
     appendStringInfoString(buf, " IS DISTINCT FROM ");
-    deparseExpr(lsecond(node->args), context);
+    deparseDistinctOperand(lsecond(node->args), context);
     appendStringInfoChar(buf, ')');
 }
 
