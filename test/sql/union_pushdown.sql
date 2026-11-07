@@ -2,6 +2,9 @@
 --
 -- Plan checks use JSON instead of printing the full EXPLAIN tree so the
 -- expected output remains stable across PostgreSQL 13-19.
+CREATE SERVER union_admin FOREIGN DATA WRAPPER clickhouse_fdw;
+CREATE USER MAPPING FOR CURRENT_USER SERVER union_admin;
+
 CREATE SERVER union_svr FOREIGN DATA WRAPPER clickhouse_fdw
     OPTIONS (dbname 'union_pushdown_test', driver 'binary');
 CREATE USER MAPPING FOR CURRENT_USER SERVER union_svr;
@@ -17,37 +20,37 @@ CREATE SERVER union_other_svr FOREIGN DATA WRAPPER clickhouse_fdw
     OPTIONS (dbname 'union_pushdown_test', driver 'binary');
 CREATE USER MAPPING FOR CURRENT_USER SERVER union_other_svr;
 
-SELECT clickhouse_raw_query('DROP DATABASE IF EXISTS union_pushdown_test');
-SELECT clickhouse_raw_query('CREATE DATABASE union_pushdown_test');
-SELECT clickhouse_raw_query('CREATE TABLE union_pushdown_test.messages
+CALL clickhouse_perform('union_admin', 'DROP DATABASE IF EXISTS union_pushdown_test');
+CALL clickhouse_perform('union_admin', 'CREATE DATABASE union_pushdown_test');
+CALL clickhouse_perform('union_admin', 'CREATE TABLE union_pushdown_test.messages
     (message_id Int32, is_selected Int32)
     ENGINE = MergeTree ORDER BY message_id');
-SELECT clickhouse_raw_query('CREATE TABLE union_pushdown_test.source_a
+CALL clickhouse_perform('union_admin', 'CREATE TABLE union_pushdown_test.source_a
     (message_id Int32, category_id Int32)
     ENGINE = MergeTree ORDER BY message_id');
-SELECT clickhouse_raw_query('CREATE TABLE union_pushdown_test.collapsing_source
+CALL clickhouse_perform('union_admin', 'CREATE TABLE union_pushdown_test.collapsing_source
     (message_id Int32, category_id Int32, sign Int8)
     ENGINE = CollapsingMergeTree(sign) ORDER BY message_id');
-SELECT clickhouse_raw_query('CREATE TABLE union_pushdown_test.source_b
+CALL clickhouse_perform('union_admin', 'CREATE TABLE union_pushdown_test.source_b
     (message_id Int32, category_id Int32)
     ENGINE = MergeTree ORDER BY message_id');
-SELECT clickhouse_raw_query('CREATE TABLE union_pushdown_test.bpchar_values
+CALL clickhouse_perform('union_admin', 'CREATE TABLE union_pushdown_test.bpchar_values
     (value String, arm Int32)
     ENGINE = MergeTree ORDER BY arm');
 
-SELECT clickhouse_raw_query($$
+CALL clickhouse_perform('union_admin', $$
     INSERT INTO union_pushdown_test.messages VALUES
     (1, 1), (2, 1), (3, 0), (4, 1)
 $$);
-SELECT clickhouse_raw_query($$
+CALL clickhouse_perform('union_admin', $$
     INSERT INTO union_pushdown_test.source_a VALUES
     (1, 10), (2, 20), (3, 90), (4, 40)
 $$);
-SELECT clickhouse_raw_query($$
+CALL clickhouse_perform('union_admin', $$
     INSERT INTO union_pushdown_test.source_b VALUES
     (1, 20), (2, 30), (3, 90), (4, 40)
 $$);
-SELECT clickhouse_raw_query($$
+CALL clickhouse_perform('union_admin', $$
     INSERT INTO union_pushdown_test.bpchar_values VALUES
     ('x', 1), ('x ', 2)
 $$);
@@ -674,7 +677,7 @@ FROM (
 
 -- GROUP BY and COUNT(DISTINCT) execute after the remote UNION ALL. Duplicate
 -- rows within and across arms must not inflate the per-category message count.
-SELECT clickhouse_raw_query($$
+CALL clickhouse_perform('union_admin', $$
     INSERT INTO union_pushdown_test.source_a VALUES
     (1, 10), (4, 40)
 $$);
@@ -776,6 +779,8 @@ DROP USER MAPPING FOR CURRENT_USER SERVER union_http_svr;
 DROP SERVER union_http_svr;
 DROP USER MAPPING FOR CURRENT_USER SERVER union_svr;
 DROP SERVER union_svr;
-SELECT clickhouse_raw_query('DROP DATABASE union_pushdown_test');
+CALL clickhouse_perform('union_admin', 'DROP DATABASE union_pushdown_test');
 
 -- End of UNION pushdown tests.
+DROP USER MAPPING FOR CURRENT_USER SERVER union_admin;
+DROP SERVER union_admin;

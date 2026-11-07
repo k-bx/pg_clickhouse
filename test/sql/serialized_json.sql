@@ -27,7 +27,7 @@ IMPORT FOREIGN SCHEMA serialized_json_test
 FROM SERVER serialized_json_loopback INTO serialized_json;
 
 CREATE VIEW serialized_json.documents_jsonb AS
-SELECT id, body::jsonb AS data
+SELECT id, jsonb_in(body::cstring) AS data
 FROM serialized_json.documents;
 
 CREATE VIEW serialized_json.documents_json AS
@@ -89,6 +89,23 @@ SELECT id
 FROM serialized_json.documents_jsonb
 WHERE jsonb_extract_path(data, 'body') = '"value"'::jsonb;
 
+-- A plain text::jsonb cast is the same document as jsonb_in().
+CREATE VIEW serialized_json.documents_cast AS
+SELECT id, body::jsonb AS data
+FROM serialized_json.documents;
+
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT count(*) FROM serialized_json.documents_cast
+WHERE jsonb_extract_path_text(data, 'body') IS NOT NULL;
+
+SELECT
+    (SELECT count(*) FROM serialized_json.documents_cast
+     WHERE jsonb_extract_path_text(data, 'body') IS NOT NULL)
+    =
+    (SELECT count(*) FROM serialized_json.documents_jsonb
+     WHERE jsonb_extract_path_text(data, 'body') IS NOT NULL) AS cast_matches_input_function;
+
+DROP VIEW serialized_json.documents_cast;
 DROP VIEW serialized_json.documents_json;
 DROP VIEW serialized_json.documents_jsonb;
 DROP FOREIGN TABLE serialized_json.documents;
