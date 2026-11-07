@@ -122,6 +122,33 @@ WHERE jsonb_extract_path(data, 'body') = '"value"'::jsonb;
    Remote SQL: SELECT id, body FROM serialized_json_test.documents
 (4 rows)
 
+-- A plain text::jsonb cast is the same document as jsonb_in().
+CREATE VIEW serialized_json.documents_cast AS
+SELECT id, body::jsonb AS data
+FROM serialized_json.documents;
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT count(*) FROM serialized_json.documents_cast
+WHERE jsonb_extract_path_text(data, 'body') IS NOT NULL;
+                                                                                                                                                                                                                                     QUERY PLAN                                                                                                                                                                                                                                      
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Foreign Scan
+   Output: (count(*))
+   Relations: Aggregate on (documents)
+   Remote SQL: SELECT count(*) FROM serialized_json_test.documents WHERE ((if(isNull(body), NULL, if(isValidJSON(assumeNotNull(body)), if(JSONHas(assumeNotNull(body), 'body'), multiIf(JSONType(assumeNotNull(body), 'body') = 'Null', NULL, JSONType(assumeNotNull(body), 'body') = 'String', JSONExtractString(assumeNotNull(body), 'body'), JSONExtractRaw(assumeNotNull(body), 'body')), NULL), CAST(throwIf(1, 'invalid serialized JSON') AS Nullable(String)))) IS NOT NULL))
+(4 rows)
+
+SELECT
+    (SELECT count(*) FROM serialized_json.documents_cast
+     WHERE jsonb_extract_path_text(data, 'body') IS NOT NULL)
+    =
+    (SELECT count(*) FROM serialized_json.documents_jsonb
+     WHERE jsonb_extract_path_text(data, 'body') IS NOT NULL) AS cast_matches_input_function;
+ cast_matches_input_function 
+-----------------------------
+ t
+(1 row)
+
+DROP VIEW serialized_json.documents_cast;
 DROP VIEW serialized_json.documents_json;
 DROP VIEW serialized_json.documents_jsonb;
 DROP FOREIGN TABLE serialized_json.documents;

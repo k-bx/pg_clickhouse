@@ -2,6 +2,8 @@
 --
 -- Plan checks use JSON instead of printing the full EXPLAIN tree so the
 -- expected output remains stable across PostgreSQL 13-19.
+CREATE SERVER union_admin FOREIGN DATA WRAPPER clickhouse_fdw;
+CREATE USER MAPPING FOR CURRENT_USER SERVER union_admin;
 CREATE SERVER union_svr FOREIGN DATA WRAPPER clickhouse_fdw
     OPTIONS (dbname 'union_pushdown_test', driver 'binary');
 CREATE USER MAPPING FOR CURRENT_USER SERVER union_svr;
@@ -14,94 +16,39 @@ CREATE USER MAPPING FOR CURRENT_USER SERVER union_http_svr;
 CREATE SERVER union_other_svr FOREIGN DATA WRAPPER clickhouse_fdw
     OPTIONS (dbname 'union_pushdown_test', driver 'binary');
 CREATE USER MAPPING FOR CURRENT_USER SERVER union_other_svr;
-SELECT clickhouse_raw_query('DROP DATABASE IF EXISTS union_pushdown_test');
- clickhouse_raw_query 
-----------------------
- 
-(1 row)
-
-SELECT clickhouse_raw_query('CREATE DATABASE union_pushdown_test');
- clickhouse_raw_query 
-----------------------
- 
-(1 row)
-
-SELECT clickhouse_raw_query('CREATE TABLE union_pushdown_test.messages
+CALL clickhouse_perform('union_admin', 'DROP DATABASE IF EXISTS union_pushdown_test');
+CALL clickhouse_perform('union_admin', 'CREATE DATABASE union_pushdown_test');
+CALL clickhouse_perform('union_admin', 'CREATE TABLE union_pushdown_test.messages
     (message_id Int32, is_selected Int32)
     ENGINE = MergeTree ORDER BY message_id');
- clickhouse_raw_query 
-----------------------
- 
-(1 row)
-
-SELECT clickhouse_raw_query('CREATE TABLE union_pushdown_test.source_a
+CALL clickhouse_perform('union_admin', 'CREATE TABLE union_pushdown_test.source_a
     (message_id Int32, category_id Int32)
     ENGINE = MergeTree ORDER BY message_id');
- clickhouse_raw_query 
-----------------------
- 
-(1 row)
-
-SELECT clickhouse_raw_query('CREATE TABLE union_pushdown_test.collapsing_source
+CALL clickhouse_perform('union_admin', 'CREATE TABLE union_pushdown_test.collapsing_source
     (message_id Int32, category_id Int32, sign Int8)
     ENGINE = CollapsingMergeTree(sign) ORDER BY message_id');
- clickhouse_raw_query 
-----------------------
- 
-(1 row)
-
-SELECT clickhouse_raw_query('CREATE TABLE union_pushdown_test.source_b
+CALL clickhouse_perform('union_admin', 'CREATE TABLE union_pushdown_test.source_b
     (message_id Int32, category_id Int32)
     ENGINE = MergeTree ORDER BY message_id');
- clickhouse_raw_query 
-----------------------
- 
-(1 row)
-
-SELECT clickhouse_raw_query('CREATE TABLE union_pushdown_test.bpchar_values
+CALL clickhouse_perform('union_admin', 'CREATE TABLE union_pushdown_test.bpchar_values
     (value String, arm Int32)
     ENGINE = MergeTree ORDER BY arm');
- clickhouse_raw_query 
-----------------------
- 
-(1 row)
-
-SELECT clickhouse_raw_query($$
+CALL clickhouse_perform('union_admin', $$
     INSERT INTO union_pushdown_test.messages VALUES
     (1, 1), (2, 1), (3, 0), (4, 1)
 $$);
- clickhouse_raw_query 
-----------------------
- 
-(1 row)
-
-SELECT clickhouse_raw_query($$
+CALL clickhouse_perform('union_admin', $$
     INSERT INTO union_pushdown_test.source_a VALUES
     (1, 10), (2, 20), (3, 90), (4, 40)
 $$);
- clickhouse_raw_query 
-----------------------
- 
-(1 row)
-
-SELECT clickhouse_raw_query($$
+CALL clickhouse_perform('union_admin', $$
     INSERT INTO union_pushdown_test.source_b VALUES
     (1, 20), (2, 30), (3, 90), (4, 40)
 $$);
- clickhouse_raw_query 
-----------------------
- 
-(1 row)
-
-SELECT clickhouse_raw_query($$
+CALL clickhouse_perform('union_admin', $$
     INSERT INTO union_pushdown_test.bpchar_values VALUES
     ('x', 1), ('x ', 2)
 $$);
- clickhouse_raw_query 
-----------------------
- 
-(1 row)
-
 CREATE SCHEMA union_pushdown_test;
 CREATE FOREIGN TABLE union_pushdown_test.messages (
     message_id integer NOT NULL,
@@ -195,11 +142,11 @@ WITH pushed AS MATERIALIZED (
 SELECT category_id FROM pushed
 ORDER BY category_id;
  category_id 
---------
-     10
-     20
-     20
-     30
+-------------
+          10
+          20
+          20
+          30
 (4 rows)
 
 -- Distinct generic-plan parameters verify parameter renumbering across arms.
@@ -214,10 +161,10 @@ SELECT category_id FROM pushed
 ORDER BY category_id;
 EXECUTE union_param(1, 2);
  category_id 
---------
-     10
-     20
-     30
+-------------
+          10
+          20
+          30
 (3 rows)
 
 DEALLOCATE union_param;
@@ -237,10 +184,10 @@ SELECT category_id, message_count FROM pushed
 ORDER BY category_id;
 EXECUTE grouped_union_param(1, 2, 20);
  category_id | message_count 
---------+---------------
-     10 |             1
-     20 |             1
-     30 |             0
+-------------+---------------
+          10 |             1
+          20 |             1
+          30 |             0
 (3 rows)
 
 DEALLOCATE grouped_union_param;
@@ -254,10 +201,10 @@ SELECT category_id FROM pushed
 ORDER BY category_id;
 EXECUTE union_http_param(1, 2);
  category_id 
---------
-     10
-     20
-     30
+-------------
+          10
+          20
+          30
 (3 rows)
 
 DEALLOCATE union_http_param;
@@ -271,10 +218,10 @@ WITH pushed AS MATERIALIZED (
 SELECT category_id FROM pushed
 ORDER BY category_id;
  category_id 
---------
-     10
-     20
-     30
+-------------
+          10
+          20
+          30
 (3 rows)
 
 -- Direct ORDER BY keeps DISTINCT local; NULLS FIRST exercises a pathkey that
@@ -284,10 +231,10 @@ UNION
 SELECT category_id FROM source_b WHERE message_id <= 2
 ORDER BY category_id NULLS FIRST;
  category_id 
---------
-     10
-     20
-     30
+-------------
+          10
+          20
+          30
 (3 rows)
 
 -- A side-effect-free default CTE referenced once is inlined normally.
@@ -302,11 +249,11 @@ WITH pushed AS MATERIALIZED (
 SELECT category_id FROM pushed
 ORDER BY category_id;
  category_id 
---------
-     10
-     20
-     20
-     30
+-------------
+          10
+          20
+          20
+          30
 (4 rows)
 
 -- NOT MATERIALIZED permits PostgreSQL to inline both references before the
@@ -326,13 +273,13 @@ WITH pushed AS MATERIALIZED (
 SELECT message_id, category_id FROM pushed
 ORDER BY message_id, category_id;
  message_id | category_id 
-------------+--------
-          1 |     10
-          1 |     20
-          2 |     20
-          2 |     30
-          4 |     40
-          4 |     40
+------------+-------------
+          1 |          10
+          1 |          20
+          2 |          20
+          2 |          30
+          4 |          40
+          4 |          40
 (6 rows)
 
 -- Default multi-reference and explicit MATERIALIZED CTEs retain PostgreSQL's
@@ -352,13 +299,13 @@ FROM (
 ) AS pushed
 ORDER BY message_id, category_id;
  message_id | category_id 
-------------+--------
-          1 |     10
-          1 |     20
-          2 |     20
-          2 |     30
-          4 |     40
-          4 |     40
+------------+-------------
+          1 |          10
+          1 |          20
+          2 |          20
+          2 |          30
+          4 |          40
+          4 |          40
 (6 rows)
 
 SELECT message_id, category_id
@@ -376,13 +323,13 @@ FROM (
 ) AS pushed
 ORDER BY message_id, category_id;
  message_id | category_id 
-------------+--------
-          1 |     10
-          1 |     20
-          2 |     20
-          2 |     30
-          4 |     40
-          4 |     40
+------------+-------------
+          1 |          10
+          1 |          20
+          2 |          20
+          2 |          30
+          4 |          40
+          4 |          40
 (6 rows)
 
 -- Matching connection options do not make distinct foreign servers safe to
@@ -395,11 +342,11 @@ FROM (
 ) AS pushed
 ORDER BY category_id;
  category_id 
---------
-     10
-     20
-     20
-     30
+-------------
+          10
+          20
+          20
+          30
 (4 rows)
 
 -- InitPlans in UNION arms stay local and continue to execute normally.
@@ -413,15 +360,15 @@ WITH pushed AS MATERIALIZED (
 SELECT category_id FROM pushed
 ORDER BY category_id;
  category_id 
---------
-     10
-     20
-     20
-     30
-     40
-     40
-     90
-     90
+-------------
+          10
+          20
+          20
+          30
+          40
+          40
+          90
+          90
 (8 rows)
 
 -- PostgreSQL bpchar equality ignores trailing spaces; keep DISTINCT local.
@@ -440,15 +387,10 @@ FROM (
 
 -- GROUP BY and COUNT(DISTINCT) execute after the remote UNION ALL. Duplicate
 -- rows within and across arms must not inflate the per-category message count.
-SELECT clickhouse_raw_query($$
+CALL clickhouse_perform('union_admin', $$
     INSERT INTO union_pushdown_test.source_a VALUES
     (1, 10), (4, 40)
 $$);
- clickhouse_raw_query 
-----------------------
- 
-(1 row)
-
 WITH grouped AS MATERIALIZED (
     WITH selected_messages AS NOT MATERIALIZED (
         SELECT message_id FROM messages WHERE is_selected = 1
@@ -469,11 +411,11 @@ SELECT category_id, message_count
 FROM grouped
 ORDER BY category_id;
  category_id | message_count 
---------+---------------
-     10 |             1
-     20 |             2
-     30 |             1
-     40 |             1
+-------------+---------------
+          10 |             1
+          20 |             2
+          30 |             1
+          40 |             1
 (4 rows)
 
 -- Pruning message_id leaves a compact one-column remote UNION target whose
@@ -491,12 +433,12 @@ SELECT category_id, row_count
 FROM grouped
 ORDER BY category_id;
  category_id | row_count 
---------+-----------
-     10 |         2
-     20 |         2
-     30 |         1
-     40 |         3
-     90 |         2
+-------------+-----------
+          10 |         2
+          20 |         2
+          30 |         1
+          40 |         3
+          90 |         2
 (5 rows)
 
 -- Direct SET ROLE plans use that role's mapping. A view instead plans its
@@ -528,16 +470,16 @@ WITH grouped AS MATERIALIZED (
 )
 SELECT count(*) AS categories, sum(message_count) AS total FROM grouped;
  categories | total 
-------+-------
-    5 |     6
+------------+-------
+          5 |     6
 (1 row)
 
 RESET ROLE;
 SELECT count(*) AS categories, sum(message_count) AS total
 FROM owner_grouped_union;
  categories | total 
-------+-------
-    5 |     6
+------------+-------
+          5 |     6
 (1 row)
 
 CREATE USER MAPPING FOR CURRENT_USER SERVER union_svr;
@@ -565,10 +507,7 @@ DROP USER MAPPING FOR CURRENT_USER SERVER union_http_svr;
 DROP SERVER union_http_svr;
 DROP USER MAPPING FOR CURRENT_USER SERVER union_svr;
 DROP SERVER union_svr;
-SELECT clickhouse_raw_query('DROP DATABASE union_pushdown_test');
- clickhouse_raw_query 
-----------------------
- 
-(1 row)
-
+CALL clickhouse_perform('union_admin', 'DROP DATABASE union_pushdown_test');
 -- End of UNION pushdown tests.
+DROP USER MAPPING FOR CURRENT_USER SERVER union_admin;
+DROP SERVER union_admin;
