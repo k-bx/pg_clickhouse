@@ -1057,6 +1057,17 @@ serialized_json_document(Expr* expr) {
     FuncExpr* input;
     Expr* argument;
 
+    /* text::json and text::jsonb reach the same input functions via I/O. */
+    if (IsA(expr, CoerceViaIO)) {
+        CoerceViaIO* cast = (CoerceViaIO*)expr;
+
+        if (cast->resulttype != JSONOID && cast->resulttype != JSONBOID) {
+            return NULL;
+        }
+        argument = cast->arg;
+        return exprType((Node*)argument) == TEXTOID ? argument : NULL;
+    }
+
     if (!IsA(expr, FuncExpr)) {
         return NULL;
     }
