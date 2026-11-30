@@ -1994,14 +1994,35 @@ chfdw_rel_user_mapping(PlannerInfo* root, RelOptInfo* foreignrel) {
 }
 
 /*
+ * The role whose user mapping the executor uses for foreignrel: its
+ * RelOptInfo userid, which a child relation takes from its parent, or the
+ * current role. A plan that relies on the current role must be replanned for
+ * another one, as for row security.
+ */
+static Oid
+outer_scan_userid(PlannerInfo* root, RelOptInfo* foreignrel) {
+    while (IS_UPPER_REL(foreignrel) && foreignrel->fdw_private != NULL &&
+           ((CHFdwRelationInfo*)foreignrel->fdw_private)->outerrel != NULL) {
+        foreignrel = ((CHFdwRelationInfo*)foreignrel->fdw_private)->outerrel;
+    }
+    if (OidIsValid(foreignrel->userid)) {
+        return foreignrel->userid;
+    }
+    root->glob->dependsOnRole = true;
+    return GetUserId();
+}
+
+/*
  * Collect the relids of a SubPlan FROM entry: a foreign table on the outer
- * scan's server, read as the user the scan's mapping belongs to, or an INNER
- * join of such entries. A view owned by another role reads as that role, so
- * its subquery would need another mapping: keep it local.
+ * scan's server, read as the role the outer scan runs as, or an INNER join
+ * of such entries. A view owned by another role reads as that role, so its
+ * subquery would need another mapping: keep it local. An inheritance parent
+ * would also need its children: keep it local too.
  */
 static bool
 subplan_from_relids(
     Node* node,
+    PlannerInfo* root,
     Query* query,
     Oid serverid,
     Oid userid,
@@ -2013,7 +2034,7 @@ subplan_from_relids(
         Oid check_user     = InvalidOid;
 
         if (rte->rtekind != RTE_RELATION || rte->relkind != RELKIND_FOREIGN_TABLE ||
-            rte->securityQuals != NIL ||
+            rte->inh || rte->securityQuals != NIL ||
             GetForeignTable(rte->relid)->serverid != serverid) {
             return false;
         }
@@ -2025,6 +2046,7 @@ subplan_from_relids(
         check_user = rte->checkAsUser;
 #endif
         if (!OidIsValid(check_user)) {
+            root->glob->dependsOnRole = true;
             check_user = GetUserId();
         }
         if (check_user != userid) {
@@ -2038,8 +2060,8 @@ subplan_from_relids(
 
         /* Outer joins require null-extension and join-alias handling. */
         return join->jointype == JOIN_INNER && join->alias == NULL &&
-               subplan_from_relids(join->larg, query, serverid, userid, relids) &&
-               subplan_from_relids(join->rarg, query, serverid, userid, relids);
+               subplan_from_relids(join->larg, root, query, serverid, userid, relids) &&
+               subplan_from_relids(join->rarg, root, query, serverid, userid, relids);
     }
     return false;
 }
@@ -2067,7 +2089,7 @@ is_shippable_subplan(SubPlan* subplan, foreign_glob_cxt* glob_cxt, ExprTruthCtx 
     Query* query;
     foreign_glob_cxt sub_cxt;
     CHFdwRelationInfo* fpinfo;
-    UserMapping* user;
+    Oid outer_user;
     ListCell* lc;
 
     if (subplan->subLinkType != EXPR_SUBLINK &&
@@ -2129,10 +2151,10 @@ is_shippable_subplan(SubPlan* subplan, foreign_glob_cxt* glob_cxt, ExprTruthCtx 
      * FROM must be foreign tables, or INNER joins of them, on the outer scan's
      * server, read with the outer scan's user mapping.
      */
-    user = chfdw_rel_user_mapping(glob_cxt->root, glob_cxt->foreignrel);
-    if (user == NULL) {
+    if (chfdw_rel_user_mapping(glob_cxt->root, glob_cxt->foreignrel) == NULL) {
         return false;
     }
+    outer_user = outer_scan_userid(glob_cxt->root, glob_cxt->foreignrel);
     memset(&sub_cxt, 0, sizeof(sub_cxt));
     sub_cxt.root           = subroot;
     sub_cxt.foreignrel     = glob_cxt->foreignrel; /* for fpinfo lookups */
@@ -2149,9 +2171,10 @@ is_shippable_subplan(SubPlan* subplan, foreign_glob_cxt* glob_cxt, ExprTruthCtx 
         }
         if (!subplan_from_relids(
                 lfirst(lc),
+                glob_cxt->root,
                 query,
                 fpinfo->server->serverid,
-                user->userid,
+                outer_user,
                 &sub_cxt.relids
             )) {
             return false;
@@ -8421,6 +8444,27 @@ get_relation_column_alias_ids(
             : foreignrel->reltarget->exprs
     ) {
         if (equal(lfirst(lc), (Node*)node)) {
+            *colno = i;
+            return;
+        }
+        i++;
+    }
+
+    /*
+     * A wrapped SEMI/ANTI input can be read through an outer join above an
+     * unwrapped join, whose Vars carry varnullingrels the subquery output
+     * does not. The subquery outputs the raw column; nulling happens outside.
+     */
+    i = 1;
+    foreach (
+        lc,
+        fpinfo->subquery_exprs != NIL ? fpinfo->subquery_exprs
+                                      : foreignrel->reltarget->exprs
+    ) {
+        Var* var = (Var*)lfirst(lc);
+
+        if (IsA(var, Var) && var->varno == node->varno &&
+            var->varattno == node->varattno && var->varlevelsup == node->varlevelsup) {
             *colno = i;
             return;
         }
