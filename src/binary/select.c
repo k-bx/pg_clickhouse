@@ -252,7 +252,8 @@ ch_binary_simple_query(
                 dst[o]          = '\0';
                 params[i].value = dst;
             } else {
-                params[i].value = "'\\N'";
+                /* The quoted literal unescapes to \N, ClickHouse's NULL. */
+                params[i].value = "'\\\\N'";
             }
         }
     }

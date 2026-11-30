@@ -4197,7 +4197,15 @@ printRemoteParam(
     StringInfo buf  = context->buf;
     char* ptypename = remote_param_type_name(paramtype, paramtypmod);
 
-    appendStringInfo(buf, "{p%d:%s}", paramindex, ptypename);
+    /*
+     * A generic plan can bind NULL. A non-Nullable DateTime64 parameter reads
+     * it as the epoch, so `ts > $1` would match every row (Echo).
+     */
+    if (paramtype == TIMESTAMPOID || paramtype == TIMESTAMPTZOID) {
+        appendStringInfo(buf, "{p%d:Nullable(%s)}", paramindex, ptypename);
+    } else {
+        appendStringInfo(buf, "{p%d:%s}", paramindex, ptypename);
+    }
 }
 
 /*
