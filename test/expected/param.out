@@ -328,7 +328,7 @@ EXPLAIN (VERBOSE, COSTS OFF) SELECT c1, c2 FROM bin_test.ft1 WHERE c1 = (SELECT 
  Foreign Scan on bin_test.ft1
    Output: ft1.c1, ft1.c2
    Remote SQL: SELECT c1, c2 FROM param_test.ft1 WHERE ((c1 = {p1:Int32}))
-   InitPlan expr_1
+   InitPlan 1
      ->  Result
            Output: 4
 (6 rows)
@@ -368,11 +368,11 @@ EXECUTE st8('188dff2f-0205-4912-8210-2214e84482cd');
 
 PREPARE st9(timestamptz) AS SELECT id FROM bin_test.mixed WHERE ts <= $1 ORDER BY id;
 EXPLAIN (VERBOSE, COSTS OFF) EXECUTE st9('2026-09-28 23:59:59.999999+00');
-                                                     QUERY PLAN                                                     
---------------------------------------------------------------------------------------------------------------------
+                                                          QUERY PLAN                                                          
+------------------------------------------------------------------------------------------------------------------------------
  Foreign Scan on bin_test.mixed
    Output: id
-   Remote SQL: SELECT id FROM param_test.mixed WHERE ((ts <= {p1:DateTime64(6, 'UTC')})) ORDER BY id ASC NULLS LAST
+   Remote SQL: SELECT id FROM param_test.mixed WHERE ((ts <= {p1:Nullable(DateTime64(6, 'UTC'))})) ORDER BY id ASC NULLS LAST
 (3 rows)
 
 EXECUTE st9('2026-09-28 23:59:59.999999+00');
@@ -390,11 +390,11 @@ EXECUTE st9('2026-09-28 23:59:59.4+00');
 
 PREPARE st10(timestamp) AS SELECT id FROM bin_test.mixed WHERE lts <= $1 ORDER BY id;
 EXPLAIN (VERBOSE, COSTS OFF) EXECUTE st10('2026-09-28 23:59:59.999999');
-                                                  QUERY PLAN                                                  
---------------------------------------------------------------------------------------------------------------
+                                                       QUERY PLAN                                                       
+------------------------------------------------------------------------------------------------------------------------
  Foreign Scan on bin_test.mixed
    Output: id
-   Remote SQL: SELECT id FROM param_test.mixed WHERE ((lts <= {p1:DateTime64(6)})) ORDER BY id ASC NULLS LAST
+   Remote SQL: SELECT id FROM param_test.mixed WHERE ((lts <= {p1:Nullable(DateTime64(6))})) ORDER BY id ASC NULLS LAST
 (3 rows)
 
 EXECUTE st10('2026-09-28 23:59:59.999999');
@@ -841,7 +841,7 @@ EXPLAIN (VERBOSE, COSTS OFF) SELECT c1, c2 FROM http_test.ft1 WHERE c1 = (SELECT
  Foreign Scan on http_test.ft1
    Output: ft1.c1, ft1.c2
    Remote SQL: SELECT c1, c2 FROM param_test.ft1 WHERE ((c1 = {p1:Int32}))
-   InitPlan expr_1
+   InitPlan 1
      ->  Result
            Output: 4
 (6 rows)
@@ -881,11 +881,11 @@ EXECUTE st8('188dff2f-0205-4912-8210-2214e84482cd');
 
 PREPARE st9(timestamptz) AS SELECT id FROM http_test.mixed WHERE ts <= $1 ORDER BY id;
 EXPLAIN (VERBOSE, COSTS OFF) EXECUTE st9('2026-09-28 23:59:59.999999+00');
-                                                     QUERY PLAN                                                     
---------------------------------------------------------------------------------------------------------------------
+                                                          QUERY PLAN                                                          
+------------------------------------------------------------------------------------------------------------------------------
  Foreign Scan on http_test.mixed
    Output: id
-   Remote SQL: SELECT id FROM param_test.mixed WHERE ((ts <= {p1:DateTime64(6, 'UTC')})) ORDER BY id ASC NULLS LAST
+   Remote SQL: SELECT id FROM param_test.mixed WHERE ((ts <= {p1:Nullable(DateTime64(6, 'UTC'))})) ORDER BY id ASC NULLS LAST
 (3 rows)
 
 EXECUTE st9('2026-09-28 23:59:59.999999+00');
@@ -903,11 +903,11 @@ EXECUTE st9('2026-09-28 23:59:59.4+00');
 
 PREPARE st10(timestamp) AS SELECT id FROM http_test.mixed WHERE lts <= $1 ORDER BY id;
 EXPLAIN (VERBOSE, COSTS OFF) EXECUTE st10('2026-09-28 23:59:59.999999');
-                                                  QUERY PLAN                                                  
---------------------------------------------------------------------------------------------------------------
+                                                       QUERY PLAN                                                       
+------------------------------------------------------------------------------------------------------------------------
  Foreign Scan on http_test.mixed
    Output: id
-   Remote SQL: SELECT id FROM param_test.mixed WHERE ((lts <= {p1:DateTime64(6)})) ORDER BY id ASC NULLS LAST
+   Remote SQL: SELECT id FROM param_test.mixed WHERE ((lts <= {p1:Nullable(DateTime64(6))})) ORDER BY id ASC NULLS LAST
 (3 rows)
 
 EXECUTE st10('2026-09-28 23:59:59.999999');

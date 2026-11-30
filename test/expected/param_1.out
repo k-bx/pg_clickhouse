@@ -372,7 +372,7 @@ EXPLAIN (VERBOSE, COSTS OFF) EXECUTE st9('2026-09-28 23:59:59.999999+00');
 --------------------------------------------------------------------------------------------------------------------
  Foreign Scan on bin_test.mixed
    Output: id
-   Remote SQL: SELECT id FROM param_test.mixed WHERE ((ts <= {p1:DateTime64(6, 'UTC')})) ORDER BY id ASC NULLS LAST
+   Remote SQL: SELECT id FROM param_test.mixed WHERE ((ts <= {p1:Nullable(DateTime64(6, 'UTC'))})) ORDER BY id ASC NULLS LAST
 (3 rows)
 
 EXECUTE st9('2026-09-28 23:59:59.999999+00');
@@ -394,7 +394,7 @@ EXPLAIN (VERBOSE, COSTS OFF) EXECUTE st10('2026-09-28 23:59:59.999999');
 --------------------------------------------------------------------------------------------------------------
  Foreign Scan on bin_test.mixed
    Output: id
-   Remote SQL: SELECT id FROM param_test.mixed WHERE ((lts <= {p1:DateTime64(6)})) ORDER BY id ASC NULLS LAST
+   Remote SQL: SELECT id FROM param_test.mixed WHERE ((lts <= {p1:Nullable(DateTime64(6))})) ORDER BY id ASC NULLS LAST
 (3 rows)
 
 EXECUTE st10('2026-09-28 23:59:59.999999');
@@ -885,7 +885,7 @@ EXPLAIN (VERBOSE, COSTS OFF) EXECUTE st9('2026-09-28 23:59:59.999999+00');
 --------------------------------------------------------------------------------------------------------------------
  Foreign Scan on http_test.mixed
    Output: id
-   Remote SQL: SELECT id FROM param_test.mixed WHERE ((ts <= {p1:DateTime64(6, 'UTC')})) ORDER BY id ASC NULLS LAST
+   Remote SQL: SELECT id FROM param_test.mixed WHERE ((ts <= {p1:Nullable(DateTime64(6, 'UTC'))})) ORDER BY id ASC NULLS LAST
 (3 rows)
 
 EXECUTE st9('2026-09-28 23:59:59.999999+00');
@@ -907,7 +907,7 @@ EXPLAIN (VERBOSE, COSTS OFF) EXECUTE st10('2026-09-28 23:59:59.999999');
 --------------------------------------------------------------------------------------------------------------
  Foreign Scan on http_test.mixed
    Output: id
-   Remote SQL: SELECT id FROM param_test.mixed WHERE ((lts <= {p1:DateTime64(6)})) ORDER BY id ASC NULLS LAST
+   Remote SQL: SELECT id FROM param_test.mixed WHERE ((lts <= {p1:Nullable(DateTime64(6))})) ORDER BY id ASC NULLS LAST
 (3 rows)
 
 EXECUTE st10('2026-09-28 23:59:59.999999');

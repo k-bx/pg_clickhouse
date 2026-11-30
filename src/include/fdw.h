@@ -212,6 +212,7 @@ typedef struct CHFdwRelationInfo {
     List* setop_tlist;
 
     /* Subquery information */
+    List* subquery_exprs;        /* Output plus columns needed by enclosing joins. */
     bool make_outerrel_subquery; /* do we deparse outerrel as a
                                   * subquery? */
     bool make_innerrel_subquery; /* do we deparse innerrel as a
@@ -260,6 +261,9 @@ extern void
 chfdw_remote_table_name(Oid relid, char** db, char** table);
 extern UserMapping*
 chfdw_rel_user_mapping(PlannerInfo* root, RelOptInfo* foreignrel);
+
+extern Var*
+chfdw_semijoin_outer_var(Var* var, List* clauses, RelOptInfo* outerrel);
 
 /* in connection.c */
 /*

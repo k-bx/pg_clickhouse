@@ -135,6 +135,9 @@ typedef struct deparse_expr_cxt {
      */
     SubPlan* subplan;
     struct deparse_expr_cxt* parent_ctx;
+
+    /* Deparsing a join's ON clause, where a SEMI join's inner side is visible. */
+    bool join_quals;
 } deparse_expr_cxt;
 
 #define REL_ALIAS_PREFIX "r"
@@ -1812,6 +1815,19 @@ foreign_expr_walker(Node* node, foreign_glob_cxt* glob_cxt, ExprTruthCtx ctx) {
     } break;
     case T_CaseTestExpr:
         break;
+    case T_AlternativeSubPlan: {
+        AlternativeSubPlan* alternatives = (AlternativeSubPlan*)node;
+
+        /*
+         * All alternatives (e.g. hashed and per-row) compute the same
+         * expression, and deparse uses the subquery's Query, so check the
+         * first one.
+         */
+        if (alternatives->subplans == NIL ||
+            !foreign_expr_walker(linitial(alternatives->subplans), glob_cxt, ctx)) {
+            return false;
+        }
+    } break;
     case T_SubPlan: {
         /*
          * A SubPlan node is the planner's residue of a SubLink that
@@ -1977,12 +1993,81 @@ chfdw_rel_user_mapping(PlannerInfo* root, RelOptInfo* foreignrel) {
     return GetUserMapping(userid, serverid);
 }
 
+/*
+ * Collect the relids of a SubPlan FROM entry: a foreign table on the outer
+ * scan's server, read as the user the scan's mapping belongs to, or an INNER
+ * join of such entries. A view owned by another role reads as that role, so
+ * its subquery would need another mapping: keep it local.
+ */
+static bool
+subplan_from_relids(
+    Node* node,
+    Query* query,
+    Oid serverid,
+    Oid userid,
+    Relids* relids
+) {
+    if (IsA(node, RangeTblRef)) {
+        RangeTblRef* rtr   = (RangeTblRef*)node;
+        RangeTblEntry* rte = rt_fetch(rtr->rtindex, query->rtable);
+        Oid check_user     = InvalidOid;
+
+        if (rte->rtekind != RTE_RELATION || rte->relkind != RELKIND_FOREIGN_TABLE ||
+            rte->securityQuals != NIL ||
+            GetForeignTable(rte->relid)->serverid != serverid) {
+            return false;
+        }
+#if PG_VERSION_NUM >= 160000
+        if (rte->perminfoindex != 0) {
+            check_user = getRTEPermissionInfo(query->rteperminfos, rte)->checkAsUser;
+        }
+#else
+        check_user = rte->checkAsUser;
+#endif
+        if (!OidIsValid(check_user)) {
+            check_user = GetUserId();
+        }
+        if (check_user != userid) {
+            return false;
+        }
+        *relids = bms_add_member(*relids, rtr->rtindex);
+        return true;
+    }
+    if (IsA(node, JoinExpr)) {
+        JoinExpr* join = (JoinExpr*)node;
+
+        /* Outer joins require null-extension and join-alias handling. */
+        return join->jointype == JOIN_INNER && join->alias == NULL &&
+               subplan_from_relids(join->larg, query, serverid, userid, relids) &&
+               subplan_from_relids(join->rarg, query, serverid, userid, relids);
+    }
+    return false;
+}
+
+/* INNER join conditions of a SubPlan's FROM entries are emitted in its WHERE. */
+static bool
+subplan_join_quals_shippable(Node* node, foreign_glob_cxt* context) {
+    if (IsA(node, RangeTblRef)) {
+        return true;
+    }
+    if (IsA(node, JoinExpr)) {
+        JoinExpr* join = (JoinExpr*)node;
+
+        return !contain_subplans(join->quals) &&
+               foreign_expr_walker(join->quals, context, EXPR_CTX_TRUTH) &&
+               subplan_join_quals_shippable(join->larg, context) &&
+               subplan_join_quals_shippable(join->rarg, context);
+    }
+    return false;
+}
+
 static bool
 is_shippable_subplan(SubPlan* subplan, foreign_glob_cxt* glob_cxt, ExprTruthCtx ctx) {
     PlannerInfo* subroot;
     Query* query;
     foreign_glob_cxt sub_cxt;
     CHFdwRelationInfo* fpinfo;
+    UserMapping* user;
     ListCell* lc;
 
     if (subplan->subLinkType != EXPR_SUBLINK &&
@@ -2041,25 +2126,34 @@ is_shippable_subplan(SubPlan* subplan, foreign_glob_cxt* glob_cxt, ExprTruthCtx 
     }
 
     /*
-     * FROM must be plain comma-joined foreign tables on the same server as
-     * the outer scan.
+     * FROM must be foreign tables, or INNER joins of them, on the outer scan's
+     * server, read with the outer scan's user mapping.
      */
+    user = chfdw_rel_user_mapping(glob_cxt->root, glob_cxt->foreignrel);
+    if (user == NULL) {
+        return false;
+    }
+    memset(&sub_cxt, 0, sizeof(sub_cxt));
+    sub_cxt.root           = subroot;
+    sub_cxt.foreignrel     = glob_cxt->foreignrel; /* for fpinfo lookups */
+    sub_cxt.subquery_scope = true;
+    sub_cxt.relids         = NULL;
     foreach (lc, query->jointree->fromlist) {
-        RangeTblRef* rtr;
-        RangeTblEntry* rte;
-
-        if (!IsA(lfirst(lc), RangeTblRef)) {
+        /*
+         * Native IN equals PostgreSQL's only where UNKNOWN counts as FALSE.
+         * Keep nullable value and NOT IN uses of joined subqueries local.
+         */
+        if (IsA(lfirst(lc), JoinExpr) && subplan->subLinkType == ANY_SUBLINK &&
+            !subplan->unknownEqFalse) {
             return false;
         }
-        rtr = (RangeTblRef*)lfirst(lc);
-        rte = rt_fetch(rtr->rtindex, query->rtable);
-
-        if (rte->rtekind != RTE_RELATION || rte->relkind != RELKIND_FOREIGN_TABLE ||
-            rte->securityQuals != NIL) {
-            return false;
-        }
-
-        if (GetForeignTable(rte->relid)->serverid != fpinfo->server->serverid) {
+        if (!subplan_from_relids(
+                lfirst(lc),
+                query,
+                fpinfo->server->serverid,
+                user->userid,
+                &sub_cxt.relids
+            )) {
             return false;
         }
     }
@@ -2119,17 +2213,12 @@ is_shippable_subplan(SubPlan* subplan, foreign_glob_cxt* glob_cxt, ExprTruthCtx 
 
     /*
      * Walk the subquery's own expressions in a sub-scope whose relids are the
-     * subquery's FROM entries.
+     * subquery's FROM entries (collected above).
      */
-    memset(&sub_cxt, 0, sizeof(sub_cxt));
-    sub_cxt.root           = subroot;
-    sub_cxt.foreignrel     = glob_cxt->foreignrel; /* for fpinfo lookups */
-    sub_cxt.subquery_scope = true;
-    sub_cxt.relids         = NULL;
     foreach (lc, query->jointree->fromlist) {
-        RangeTblRef* rtr = (RangeTblRef*)lfirst(lc);
-
-        sub_cxt.relids = bms_add_member(sub_cxt.relids, rtr->rtindex);
+        if (!subplan_join_quals_shippable(lfirst(lc), &sub_cxt)) {
+            return false;
+        }
     }
 
     foreach (lc, query->targetList) {
@@ -2874,7 +2963,12 @@ deparseSubqueryTargetList(deparse_expr_cxt* context) {
     Assert(IS_SIMPLE_REL(foreignrel) || IS_JOIN_REL(foreignrel));
 
     first = true;
-    foreach (lc, foreignrel->reltarget->exprs) {
+    foreach (
+        lc,
+        ((CHFdwRelationInfo*)foreignrel->fdw_private)->subquery_exprs != NIL
+            ? ((CHFdwRelationInfo*)foreignrel->fdw_private)->subquery_exprs
+            : foreignrel->reltarget->exprs
+    ) {
         Node* node = (Node*)lfirst(lc);
 
         if (!first) {
@@ -3054,6 +3148,7 @@ deparseFromExprForRel(
             context.array_as_tuple = false;
             context.no_sort_parens = false;
             context.fpinfo         = fpinfo;
+            context.join_quals     = true;
 
             appendStringInfoChar(buf, '(');
             appendConditions(fpinfo->joinclauses, &context);
@@ -3147,7 +3242,10 @@ deparseRangeTblRef(
          * expressions specified in the relation's reltarget (see
          * deparseSubqueryTargetList).
          */
-        ncols = list_length(foreignrel->reltarget->exprs);
+        ncols = list_length(
+            fpinfo->subquery_exprs != NIL ? fpinfo->subquery_exprs
+                                          : foreignrel->reltarget->exprs
+        );
         if (ncols > 0) {
             int i;
 
@@ -3499,6 +3597,9 @@ deparseExpr(Expr* node, deparse_expr_cxt* context) {
     case T_SubPlan:
         deparseSubPlan((SubPlan*)node, context);
         break;
+    case T_AlternativeSubPlan:
+        deparseSubPlan(linitial(((AlternativeSubPlan*)node)->subplans), context);
+        break;
     default:
         elog(ERROR, "unsupported expression type for deparse: %d", (int)nodeTag(node));
         break;
@@ -3553,6 +3654,39 @@ derived_column_number(Var* node, deparse_expr_cxt* context) {
         return 0;
     }
     return 0;
+}
+
+/*
+ * Outside its own ON clause, a SEMI join exposes only its outer side. Map an
+ * inner Var to the outer Var its join clause equates it with, then descend
+ * into unwrapped inputs, so an enclosing join reads a column that the SQL
+ * actually exposes.
+ */
+static Var*
+semijoin_visible_var(Var* var, RelOptInfo* rel, bool join_quals) {
+    CHFdwRelationInfo* fpinfo = (CHFdwRelationInfo*)rel->fdw_private;
+
+    if (!IS_JOIN_REL(rel) || fpinfo == NULL) {
+        return var;
+    }
+    if (!join_quals && fpinfo->jointype == JOIN_SEMI &&
+        bms_is_member(var->varno, fpinfo->innerrel->relids)) {
+        Var* outer =
+            chfdw_semijoin_outer_var(var, fpinfo->joinclauses, fpinfo->outerrel);
+
+        if (outer != NULL) {
+            var = outer;
+        }
+    }
+    if (bms_is_member(var->varno, fpinfo->outerrel->relids) &&
+        !fpinfo->make_outerrel_subquery) {
+        return semijoin_visible_var(var, fpinfo->outerrel, false);
+    }
+    if (bms_is_member(var->varno, fpinfo->innerrel->relids) &&
+        !fpinfo->make_innerrel_subquery) {
+        return semijoin_visible_var(var, fpinfo->innerrel, false);
+    }
+    return var;
 }
 
 static void
@@ -3612,6 +3746,10 @@ deparseVar(Var* node, deparse_expr_cxt* context) {
      * INVARIANT comment at SUBPLAN_REL_ALIAS_PREFIX).
      */
     Assert(context->subplan == NULL);
+
+    if (node->varlevelsup == 0) {
+        node = semijoin_visible_var(node, context->scanrel, context->join_quals);
+    }
 
     /*
      * If the Var belongs to the foreign relation that is deparsed as a
@@ -4342,31 +4480,63 @@ deparseSubPlanTargetList(deparse_expr_cxt* context) {
  * with the outer query's aliases. Only the deparseRelation leaf is shared.
  */
 static void
-deparseSubPlanFrom(deparse_expr_cxt* context) {
-    SubPlan* subplan = context->subplan;
-    Query* query     = context->root->parse;
-    StringInfo buf   = context->buf;
-    ListCell* lc;
-    bool first = true;
+deparseSubPlanFromNode(Node* node, deparse_expr_cxt* context) {
+    StringInfo buf = context->buf;
 
-    Assert(subplan != NULL);
-
-    foreach (lc, query->jointree->fromlist) {
-        RangeTblRef* rtr   = lfirst_node(RangeTblRef, lc);
-        RangeTblEntry* rte = rt_fetch(rtr->rtindex, query->rtable);
+    if (IsA(node, RangeTblRef)) {
+        RangeTblRef* rtr   = (RangeTblRef*)node;
+        RangeTblEntry* rte = rt_fetch(rtr->rtindex, context->root->parse->rtable);
         Relation rel       = table_open(rte->relid, NoLock);
 
-        if (!first) {
-            appendStringInfoString(buf, ", ");
-        }
-        first = false;
         deparseRelation(buf, rel);
         appendStringInfo(
-            buf, " %s%d_%d", SUBPLAN_REL_ALIAS_PREFIX, subplan->plan_id, rtr->rtindex
+            buf,
+            " %s%d_%d",
+            SUBPLAN_REL_ALIAS_PREFIX,
+            context->subplan->plan_id,
+            rtr->rtindex
         );
         table_close(rel, NoLock);
         *context->settings =
             chfdw_merge_settings(*context->settings, chfdw_table_settings(rte->relid));
+    } else {
+        JoinExpr* join = castNode(JoinExpr, node);
+
+        /* Flatten INNER joins; deparseSubPlanJoinQuals emits their conditions. */
+        deparseSubPlanFromNode(join->larg, context);
+        appendStringInfoString(buf, ", ");
+        deparseSubPlanFromNode(join->rarg, context);
+    }
+}
+
+static void
+deparseSubPlanFrom(deparse_expr_cxt* context) {
+    ListCell* lc;
+    bool first = true;
+
+    Assert(context->subplan != NULL);
+
+    foreach (lc, context->root->parse->jointree->fromlist) {
+        if (!first) {
+            appendStringInfoString(context->buf, ", ");
+        }
+        first = false;
+        deparseSubPlanFromNode(lfirst(lc), context);
+    }
+}
+
+static void
+deparseSubPlanJoinQuals(Node* node, deparse_expr_cxt* context, bool* has_where) {
+    if (IsA(node, JoinExpr)) {
+        JoinExpr* join = (JoinExpr*)node;
+
+        deparseSubPlanJoinQuals(join->larg, context, has_where);
+        deparseSubPlanJoinQuals(join->rarg, context, has_where);
+        if (join->quals) {
+            appendStringInfoString(context->buf, *has_where ? " AND " : " WHERE ");
+            deparseSubPlanQuals(join->quals, context);
+            *has_where = true;
+        }
     }
 }
 
@@ -4390,6 +4560,8 @@ deparseSubPlanQuery(SubPlan* subplan, deparse_expr_cxt* context, SubPlanBodyForm
     Query* query;
     StringInfo buf = context->buf;
     deparse_expr_cxt subctx;
+    bool has_where;
+    ListCell* lc;
 
     Assert(context->root->glob != NULL);
     subroot =
@@ -4424,9 +4596,13 @@ deparseSubPlanQuery(SubPlan* subplan, deparse_expr_cxt* context, SubPlanBodyForm
     appendStringInfoString(buf, " FROM ");
     deparseSubPlanFrom(&subctx);
 
-    if (query->jointree->quals != NULL) {
+    has_where = query->jointree->quals != NULL;
+    if (has_where) {
         appendStringInfoString(buf, " WHERE ");
         deparseSubPlanQuals(query->jointree->quals, &subctx);
+    }
+    foreach (lc, query->jointree->fromlist) {
+        deparseSubPlanJoinQuals(lfirst(lc), &subctx, &has_where);
     }
 
     /*
@@ -4436,7 +4612,6 @@ deparseSubPlanQuery(SubPlan* subplan, deparse_expr_cxt* context, SubPlanBodyForm
      */
     if (form == SUBPLAN_BODY_NULL_PROBE) {
         TargetEntry* out = NULL;
-        ListCell* lc;
 
         foreach (lc, query->targetList) {
             TargetEntry* tle = lfirst_node(TargetEntry, lc);
@@ -4448,9 +4623,7 @@ deparseSubPlanQuery(SubPlan* subplan, deparse_expr_cxt* context, SubPlanBodyForm
         }
         Assert(out != NULL); /* classify_notin_subplan guarantees it */
 
-        appendStringInfoString(
-            buf, query->jointree->quals != NULL ? " AND (" : " WHERE ("
-        );
+        appendStringInfoString(buf, has_where ? " AND (" : " WHERE (");
         deparseExpr(out->expr, &subctx);
         appendStringInfoString(buf, " IS NULL)");
     }
@@ -6800,6 +6973,10 @@ deparseBoolExpr(BoolExpr* node, deparse_expr_cxt* context) {
     case NOT_EXPR: {
         Node* arg = (Node*)linitial(node->args);
 
+        if (IsA(arg, AlternativeSubPlan)) {
+            arg = linitial(((AlternativeSubPlan*)arg)->subplans);
+        }
+
         /* FALSE-for-NULL below NOT surfaces as TRUE-for-NULL above: exact */
         context->truth_ctx = false;
 
@@ -8237,7 +8414,12 @@ get_relation_column_alias_ids(
 
     /* Get the column alias ID */
     i = 1;
-    foreach (lc, foreignrel->reltarget->exprs) {
+    foreach (
+        lc,
+        ((CHFdwRelationInfo*)foreignrel->fdw_private)->subquery_exprs != NIL
+            ? ((CHFdwRelationInfo*)foreignrel->fdw_private)->subquery_exprs
+            : foreignrel->reltarget->exprs
+    ) {
         if (equal(lfirst(lc), (Node*)node)) {
             *colno = i;
             return;
